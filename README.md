@@ -9,7 +9,9 @@ SBI 証券の「口座管理」ページで、次の 2 つを表示する usersc
 
 ## インストール
 
-[Tampermonkey](https://www.tampermonkey.net/) に `sbisec.user.js` の中身を新しいスクリプトとして貼り付けて保存します。
+[Tampermonkey](https://www.tampermonkey.net/) を入れてから、
+[sbisec.user.js](https://github.com/oooooooo/sbisec.user.js/raw/refs/heads/main/sbisec.user.js)
+を開きます。
 
 ## 開発
 
