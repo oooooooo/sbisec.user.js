@@ -1,18 +1,26 @@
 // ==UserScript==
 // @name         SBI Profit Percentage
 // @namespace    https://github.com/oooooooo/sbi.user.js
-// @version      1.1.0
+// @version      1.3.0
 // @description  Show the profit percentage and a three-month price graph of each holding on the SBI Securities account page
 // @author       oooooooo
+// @license      AGPL-3.0-or-later
 // @match        https://*.sbisec.co.jp/ETGate/*_ControlID=WPLETacR001Control*
 // @require      https://cdn.jsdelivr.net/npm/@fnando/sparkline@0.3.10/dist/sparkline.js#sha256=FaUiEtYuBmz0siGBqE8EQLI/kyfYOdZ7NDWMCs/JcRA=
 // @grant        GM_xmlhttpRequest
-// @connect      query1.finance.yahoo.com
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @connect      chart.iris.sbisec.co.jp
 // ==/UserScript==
+
+// Copyright (C) 2026 oooooooo
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 (() => {
 	// Stocks list a 現在値, investment trusts a 基準価額.
 	const VALUE_HEADERS = /^取得単価,(現在値|基準価額),評価損益$/;
+
+	const LINE_COLOR = [0, 51, 153];
 
 	const percentFormat = new Intl.NumberFormat("ja-JP", {
 		style: "percent",
@@ -50,7 +58,58 @@
 			/^\s*(\d[\dA-Z]{3})\s/,
 		)?.[1];
 
-	function drawGraph(priceCell, closes) {
+	/** The key in the chart URLs of any stock page opens the charts of every stock. */
+	async function fetchChartKey(code) {
+		const page = await fetch(
+			`/ETGate/?_ControlID=WPLETsiR001Control&_PageID=WPLETsiR001Idtl30&_DataStoreID=DSWPLETsiR001Control&_ActionID=DefaultAID&getFlg=on&i_dom_flg=1&i_exchange_code=JPN&i_output_type=2&exchange_code=TKY&stock_sec_code_mul=${code}&i_stock_sec=${code}`,
+			{ credentials: "omit" },
+		);
+		const key = (await page.text()).match(
+			/chart\.iris\.sbisec\.co\.jp[^"]*[?&;]hash=(\w+)/,
+		)?.[1];
+		if (!key) throw new Error("no chart key in SBI's stock page");
+		return key;
+	}
+
+	/** SBI offers past prices only as a picture: 63 daily closes, about three months. */
+	function fetchChart(code, key) {
+		return new Promise((resolve, reject) => {
+			GM_xmlhttpRequest({
+				url: `https://chart.iris.sbisec.co.jp/sbi/as/Mchart-mchart.html?type=delay&hash=${key}&size=0&mode=D&DispNum=63&main=L&addon=None&sub=None&ricCode=${code}.T`,
+				anonymous: true,
+				responseType: "blob",
+				onload: ({ response }) => resolve(response),
+				onerror: ({ error }) => reject(new Error(error)),
+			});
+		});
+	}
+
+	/** Returns the height of the price line in each pixel column, 0 being the lowest. */
+	async function readLine(chart) {
+		const bitmap = await createImageBitmap(chart);
+		const { width, height } = bitmap;
+		const context = new OffscreenCanvas(width, height).getContext("2d");
+		context.drawImage(bitmap, 0, 0);
+		const { data } = context.getImageData(0, 0, width, height);
+
+		const isLine = (x, y) =>
+			LINE_COLOR.every(
+				(value, channel) => data[(y * width + x) * 4 + channel] === value,
+			);
+		const line = [];
+		for (let x = 0; x < width; x += 1) {
+			const rows = [];
+			for (let y = 0; y < height; y += 1) if (isLine(x, y)) rows.push(y);
+			// A steep line covers several rows of one column.
+			if (rows.length > 0) line.push((rows[0] + rows.at(-1)) / 2);
+		}
+		if (line.length === 0) throw new Error("no price line in SBI's chart");
+
+		const lowest = Math.max(...line);
+		return line.map((y) => lowest - y);
+	}
+
+	function drawGraph(priceCell, line) {
 		const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
 		const attributes = {
 			width: 64,
@@ -63,36 +122,51 @@
 		for (const [name, value] of Object.entries(attributes)) {
 			svg.setAttribute(name, value);
 		}
-		// sparkline's axis starts at zero, which would flatten a stock price.
-		const lowest = Math.min(...closes);
-		sparkline.sparkline(
-			svg,
-			closes.map((close) => close - lowest),
-		);
+		sparkline.sparkline(svg, line);
 		priceCell.style.whiteSpace = "nowrap";
 		priceCell.prepend(svg);
 	}
 
-	function showGraphs(code, priceCells) {
-		const warn = (reason) =>
-			console.warn(`sbi.user.js: no price graph for ${code}: ${reason}`);
+	const today = new Date().toDateString();
 
-		GM_xmlhttpRequest({
-			url: `https://query1.finance.yahoo.com/v8/finance/chart/${code}.T?range=3mo&interval=1d`,
-			anonymous: true,
-			responseType: "json",
-			onload: ({ status, response }) => {
-				const quote = response?.chart?.result?.[0].indicators.quote[0];
-				// Yahoo Finance reports a day without trades as null.
-				const closes = quote?.close?.filter((close) => close !== null);
-				if (!closes?.length) {
-					warn(response?.chart?.error?.description ?? `HTTP ${status}`);
-					return;
-				}
-				for (const cell of priceCells) drawGraph(cell, closes);
-			},
-			onerror: ({ error }) => warn(error),
-		});
+	/** Returns undefined unless the line was saved today, so SBI is asked once a day. */
+	function savedLine(code) {
+		const saved = GM_getValue(code);
+		return saved?.date === today ? saved.line : undefined;
+	}
+
+	function drawGraphs(priceCells, line) {
+		for (const cell of priceCells) drawGraph(cell, line);
+	}
+
+	async function fetchGraph(code, priceCells, key) {
+		try {
+			const line = await readLine(await fetchChart(code, key));
+			GM_setValue(code, { date: today, line });
+			drawGraphs(priceCells, line);
+		} catch (error) {
+			console.warn(`sbi.user.js: no price graph for ${code}: ${error.message}`);
+		}
+	}
+
+	async function showGraphs(priceCellsByCode) {
+		const unsaved = [];
+		for (const [code, priceCells] of priceCellsByCode) {
+			const line = savedLine(code);
+			if (line) drawGraphs(priceCells, line);
+			else unsaved.push([code, priceCells]);
+		}
+		if (unsaved.length === 0) return;
+
+		try {
+			const [[anyCode]] = unsaved;
+			const key = await fetchChartKey(anyCode);
+			for (const [code, priceCells] of unsaved) {
+				fetchGraph(code, priceCells, key);
+			}
+		} catch (error) {
+			console.warn(`sbi.user.js: no price graphs: ${error.message}`);
+		}
 	}
 
 	const priceCellsByCode = new Map();
@@ -115,7 +189,5 @@
 		}
 	}
 
-	for (const [code, priceCells] of priceCellsByCode) {
-		showGraphs(code, priceCells);
-	}
+	showGraphs(priceCellsByCode);
 })();

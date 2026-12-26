@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const SCRIPT = read("../sbi.user.js");
@@ -33,39 +33,91 @@ function accountTable(
 		</tbody></table>`;
 }
 
-/** The parts of a real Yahoo Finance chart response that matter here. */
-const chartOf = (close) => ({
-	chart: { result: [{ indicators: { quote: [{ close }] } }], error: null },
-});
-const NOT_FOUND = {
-	chart: {
-		result: null,
-		error: {
-			code: "Not Found",
-			description: "No data found, symbol may be delisted",
-		},
-	},
-};
+const CHART_KEY = "0123456789abcdef0123456789abcdef01234567";
+/** The part of SBI's stock page that matters here. */
+const STOCK_PAGE = `<iframe src="https://mchart.iris.sbisec.co.jp/sbi/gchart/gc2/chart?hash=${CHART_KEY}&amp;type=delay&amp;ricCode=1234.T"></iframe>`;
 
 /** Runs the userscript on an account page and returns its document. */
-const openAccountPage = (...tables) => openWithCharts({}, ...tables).document;
+const openAccountPage = (...tables) => openPage(tables).document;
 
-/** Like openAccountPage, with the closing prices Yahoo Finance knows by symbol. */
-function openWithCharts(closesBySymbol, ...tables) {
+/** Like openAccountPage, with the chart pictures SBI has, as returned by chartPicture. */
+const openWithCharts = (pictures, ...tables) =>
+	openAndSettle(tables, { pictures });
+
+async function openAndSettle(tables, options) {
+	const page = openPage(tables, options);
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	return page;
+}
+
+/** Pages opened with the same `storage` share what the userscript saved. */
+function openPage(
+	tables,
+	{
+		pictures = {},
+		stockPage = STOCK_PAGE,
+		storage = new Map(),
+		now = "2026-12-25T09:00",
+	} = {},
+) {
 	const { window } = new JSDOM(
 		`<!doctype html><table><tr><td>${tables.join("<br>")}</td></tr></table>`,
 		{ runScripts: "outside-only" },
 	);
 	const requests = [];
-	window.console.warn = () => {};
+	const warnings = [];
+	window.console.warn = (message) => warnings.push(message);
+	window.Date = class extends Date {
+		constructor() {
+			super(now);
+		}
+	};
+	window.GM_getValue = (name) => JSON.parse(storage.get(name) ?? "null");
+	window.GM_setValue = (name, value) =>
+		storage.set(name, JSON.stringify(value));
+	window.fetch = async (url) => {
+		requests.push({ url });
+		return { text: async () => stockPage };
+	};
 	window.GM_xmlhttpRequest = (request) => {
 		requests.push(request);
-		const symbol = new URL(request.url).pathname.split("/").at(-1);
-		const closes = closesBySymbol[symbol];
-		request.onload({ response: closes ? chartOf(closes) : NOT_FOUND });
+		const code = new URL(request.url).searchParams.get("ricCode");
+		// SBI answers an unknown stock with a picture that holds no line.
+		request.onload({ response: pictures[code] ?? chartPicture([]) });
+	};
+	// jsdom cannot decode pictures, so a picture is its pixels from the start.
+	window.createImageBitmap = async (picture) => picture;
+	window.OffscreenCanvas = class {
+		getContext() {
+			let drawn;
+			return {
+				drawImage: (picture) => {
+					drawn = picture;
+				},
+				getImageData: () => drawn,
+			};
+		}
 	};
 	window.eval(`${SPARKLINE}\n${SCRIPT}`);
-	return { document: window.document, requests };
+	const chartRequests = () =>
+		requests.filter(({ url }) => url.startsWith("https://chart.iris."));
+	return { document: window.document, requests, chartRequests, warnings };
+}
+
+/**
+ * A white picture with grey grid lines, like SBI's chart. Each entry of `line`
+ * lists the rows, counted from the top, that the price line covers in a column.
+ */
+function chartPicture(line) {
+	const width = line.length + 2;
+	const height = 12;
+	const data = new Uint8ClampedArray(width * height * 4).fill(255);
+	const paint = (x, y, color) => data.set(color, (y * width + x) * 4);
+	for (let y = 0; y < height; y += 1) paint(0, y, [153, 153, 153]);
+	line.forEach((rows, index) => {
+		for (const y of rows) paint(index + 1, y, [0, 51, 153]);
+	});
+	return { width, height, data };
 }
 
 /** Returns the text of every 評価損益 cell. */
@@ -157,9 +209,9 @@ const graphHeights = (document) =>
 			.map((point) => Number(point.trim().split(" ")[1]));
 	});
 
-it("draws the price movement from the lowest to the highest close beside the current price", () => {
-	const { document } = openWithCharts(
-		{ "1234.T": [1000, 1100, null, 1050] },
+it("draws the price line of SBI's chart beside the current price", async () => {
+	const { document } = await openWithCharts(
+		{ "1234.T": chartPicture([[10], [0], [4, 5, 6]]) },
 		accountTable("株式（現物/特定預り）", [gain]),
 	);
 	expect(graphHeights(document)).toEqual([[26.5, 3.5, 15]]);
@@ -168,23 +220,24 @@ it("draws the price movement from the lowest to the highest close beside the cur
 	);
 });
 
-it("asks for three months of daily prices once per stock, without cookies", () => {
+it("asks SBI for three months of daily closes once per stock, without cookies", async () => {
 	const other = { ...loss, name: "130A&nbsp;<a>別の銘柄</a>" };
-	const { document, requests } = openWithCharts(
-		{ "1234.T": [1, 2], "130A.T": [2, 1] },
+	const { document, chartRequests } = await openWithCharts(
+		{
+			"1234.T": chartPicture([[10], [0]]),
+			"130A.T": chartPicture([[0], [10]]),
+		},
 		accountTable("株式（現物/特定預り）", [gain, other]),
 		accountTable("株式（現物/NISA預り（成長投資枠））", [gain]),
 	);
-	expect(requests.map(({ url, anonymous }) => [url, anonymous])).toEqual([
+	const chartUrl = (code) =>
+		`https://chart.iris.sbisec.co.jp/sbi/as/Mchart-mchart.html?type=delay&hash=${CHART_KEY}&size=0&mode=D&DispNum=63&main=L&addon=None&sub=None&ricCode=${code}.T`;
+	expect(chartRequests().map(({ url, anonymous }) => [url, anonymous])).toEqual(
 		[
-			"https://query1.finance.yahoo.com/v8/finance/chart/1234.T?range=3mo&interval=1d",
-			true,
+			[chartUrl("1234"), true],
+			[chartUrl("130A"), true],
 		],
-		[
-			"https://query1.finance.yahoo.com/v8/finance/chart/130A.T?range=3mo&interval=1d",
-			true,
-		],
-	]);
+	);
 	expect(graphHeights(document)).toEqual([
 		[26.5, 3.5],
 		[3.5, 26.5],
@@ -192,16 +245,31 @@ it("asks for three months of daily prices once per stock, without cookies", () =
 	]);
 });
 
-it("keeps the percentage and draws no graph when no prices are found", () => {
-	const document = openAccountPage(
+it("keeps the percentage, draws no graph and warns when SBI has no chart", async () => {
+	const { document, warnings } = await openWithCharts(
+		{},
 		accountTable("株式（現物/特定預り）", [gain]),
 	);
 	expect(document.querySelector("svg")).toBeNull();
 	expect(profitCells(document)).toEqual(["+20,050+20.05%"]);
+	expect(warnings).toEqual([
+		"sbi.user.js: no price graph for 1234: no price line in SBI's chart",
+	]);
 });
 
-it("requests nothing for an investment trust", () => {
-	const { requests } = openWithCharts(
+it("warns once and asks for no chart when the stock page has no chart key", async () => {
+	const { chartRequests, warnings } = await openAndSettle(
+		[accountTable("株式（現物/特定預り）", [gain, loss])],
+		{ stockPage: "<p>メンテナンス中</p>" },
+	);
+	expect(chartRequests()).toEqual([]);
+	expect(warnings).toEqual([
+		"sbi.user.js: no price graphs: no chart key in SBI's stock page",
+	]);
+});
+
+it("requests nothing for an investment trust", async () => {
+	const { requests, warnings } = await openWithCharts(
 		{},
 		accountTable(
 			"投資信託（金額/NISA預り（つみたて投資枠））",
@@ -210,12 +278,57 @@ it("requests nothing for an investment trust", () => {
 		),
 	);
 	expect(requests).toEqual([]);
+	expect(warnings).toEqual([]);
 });
 
-it("draws no graph when the stock was not traded for three months", () => {
-	const { document } = openWithCharts(
-		{ "1234.T": [null, null] },
-		accountTable("株式（現物/特定預り）", [gain]),
-	);
-	expect(document.querySelector("svg")).toBeNull();
+describe("opening the account page again", () => {
+	const pictures = {
+		"1234.T": chartPicture([[10], [0]]),
+		"130A.T": chartPicture([[0], [10]]),
+	};
+	const table = accountTable("株式（現物/特定預り）", [gain]);
+
+	it("draws the graph on the same day without asking SBI", async () => {
+		const storage = new Map();
+		await openAndSettle([table], { pictures, storage });
+		const { document, requests } = await openAndSettle([table], {
+			storage,
+			now: "2026-12-25T23:59",
+		});
+		expect(graphHeights(document)).toEqual([[26.5, 3.5]]);
+		expect(requests).toEqual([]);
+	});
+
+	it("asks SBI again on the next day", async () => {
+		const storage = new Map();
+		await openAndSettle([table], { pictures, storage });
+		const { document } = await openAndSettle([table], {
+			pictures: { "1234.T": chartPicture([[0], [10]]) },
+			storage,
+			now: "2026-12-26T00:00",
+		});
+		expect(graphHeights(document)).toEqual([[3.5, 26.5]]);
+	});
+
+	it("asks SBI only for a stock bought since", async () => {
+		const storage = new Map();
+		await openAndSettle([table], { pictures, storage });
+		const bought = { ...loss, name: "130A&nbsp;<a>別の銘柄</a>" };
+		const { document, chartRequests } = await openAndSettle(
+			[accountTable("株式（現物/特定預り）", [gain, bought])],
+			{ pictures, storage },
+		);
+		expect(graphHeights(document)).toEqual([
+			[26.5, 3.5],
+			[3.5, 26.5],
+		]);
+		expect(chartRequests()).toHaveLength(1);
+	});
+
+	it("tries again on the same day after a failure", async () => {
+		const storage = new Map();
+		await openAndSettle([table], { storage });
+		const { document } = await openAndSettle([table], { pictures, storage });
+		expect(graphHeights(document)).toEqual([[26.5, 3.5]]);
+	});
 });
