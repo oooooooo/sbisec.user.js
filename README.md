@@ -1,4 +1,4 @@
-# sbi.user.js
+# sbisec.user.js
 
 SBI 証券の「口座管理」ページで、次の 2 つを表示する userscript です。
 
@@ -21,7 +21,7 @@ SBI 証券の「口座管理」ページで、次の 2 つを表示する usersc
 
 ## インストール
 
-[Tampermonkey](https://www.tampermonkey.net/) に `sbi.user.js` の中身を新しいスクリプトとして貼り付けて保存します。
+[Tampermonkey](https://www.tampermonkey.net/) に `sbisec.user.js` の中身を新しいスクリプトとして貼り付けて保存します。
 
 ## 開発
 

@@ -3,7 +3,7 @@ import { JSDOM } from "jsdom";
 import { describe, expect, it } from "vitest";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
-const SCRIPT = read("../sbi.user.js");
+const SCRIPT = read("../sbisec.user.js");
 const SPARKLINE = read("../node_modules/@fnando/sparkline/dist/sparkline.js");
 
 // The markup below mirrors the real account page; names and numbers are made up.
@@ -253,7 +253,7 @@ it("keeps the percentage, draws no graph and warns when SBI has no chart", async
 	expect(document.querySelector("svg")).toBeNull();
 	expect(profitCells(document)).toEqual(["+20,050+20.05%"]);
 	expect(warnings).toEqual([
-		"sbi.user.js: no price graph for 1234: no price line in SBI's chart",
+		"sbisec.user.js: no price graph for 1234: no price line in SBI's chart",
 	]);
 });
 
@@ -264,7 +264,7 @@ it("warns once and asks for no chart when the stock page has no chart key", asyn
 	);
 	expect(chartRequests()).toEqual([]);
 	expect(warnings).toEqual([
-		"sbi.user.js: no price graphs: no chart key in SBI's stock page",
+		"sbisec.user.js: no price graphs: no chart key in SBI's stock page",
 	]);
 });
 

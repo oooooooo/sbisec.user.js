@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SBI Profit Percentage
-// @namespace    https://github.com/oooooooo/sbi.user.js
-// @version      1.3.0
+// @namespace    https://github.com/oooooooo/sbisec.user.js
+// @version      1.3.1
 // @description  Show the profit percentage and a three-month price graph of each holding on the SBI Securities account page
 // @author       oooooooo
 // @license      AGPL-3.0-or-later
@@ -145,7 +145,9 @@
 			GM_setValue(code, { date: today, line });
 			drawGraphs(priceCells, line);
 		} catch (error) {
-			console.warn(`sbi.user.js: no price graph for ${code}: ${error.message}`);
+			console.warn(
+				`sbisec.user.js: no price graph for ${code}: ${error.message}`,
+			);
 		}
 	}
 
@@ -165,7 +167,7 @@
 				fetchGraph(code, priceCells, key);
 			}
 		} catch (error) {
-			console.warn(`sbi.user.js: no price graphs: ${error.message}`);
+			console.warn(`sbisec.user.js: no price graphs: ${error.message}`);
 		}
 	}
 
